@@ -1,86 +1,108 @@
-# bot-telegram-downloader — edición alta velocidad
+# bot-telegram-downloader — gotd turbo ⚡
 
-Bot de Telegram que, al recibir un enlace `https://t.me/<chat>/<id_mensaje>`
-(en canal público, privado con formato `t.me/c/…` o grupo), descarga el
-archivo de ese mensaje y lo publica en el chat donde se envió el enlace,
-con **progreso en tiempo real** (barra, velocidad ⬇/⬆ y ETA).
+Bot de Telegram escrito en **Go con [gotd/td](https://github.com/gotd/td)** que,
+al recibir un enlace `https://t.me/<chat>/<id_mensaje>`, descarga el archivo de
+ese mensaje y lo publica en el chat donde se envió el enlace, con **progreso
+futurista en tiempo real** (barras ⬇/⬆, velocidad, ETA).
 
-Optimizado al máximo respecto a la versión original:
+## Motor de transferencia
 
-| | Original | Esta versión |
-|---|---|---|
-| Descarga | secuencial, 1 conexión | **8 streams** en rangos paralelos sobre **4 conexiones** MTProto |
-| Subida | secuencial, 1 conexión | **8 workers** subiendo partes de 512 KB en cualquier orden sobre **4 conexiones** MTProto |
-| Fases | descarga COMPLETA y luego subida (tiempo = D + U) | **entrelazada**: la subida empieza mientras se descarga (tiempo ≈ máx(D, U)) |
-| Memoria | archivo completo en RAM | ventana deslizante (~24 MB) — archivos de GB sin agotar la RAM |
-| Progreso | solo porcentaje | barra + velocidad instantánea ⬇/⬆ + ETA + resumen final |
-| Reintentos | sin recuperación | reintento por parte, refresco de `file_reference`, tolerante a desconexiones |
-| Cola | sin límite (satura) | hasta 2 transferencias simultáneas, el resto en cola |
+- **Descarga paralela**: N streams (`DL_THREADS`) del cliente gotd escriben
+  rangos simultáneos fuera de orden sobre un anillo de reordenación.
+- **Subida entrelazada**: mientras la descarga continúa, el uploader ya está
+  subiendo partes de 512 KB con hasta `UL_THREADS` partes en vuelo sobre un
+  pool de `UL_POOL` conexiones MTProto — el tiempo total es ~máx(⬇, ⬆), no la
+  suma de ambos.
+- **Memoria acotada**: la ventana deslizante de `WINDOW_SLOTS` partes
+  (48 × 512 KB ≈ 24 MB) limita la RAM por transferencia; archivos de GB sin
+  agotar la memoria del runner.
+- **Robustez**: refresco automático de `file_reference` (gotd `fileref`),
+  reintentos de descarga/subida por parte, cola de transferencias
+  (`MAX_TRANSFERS`), deduplicación de enlaces, tolerancia a FLOOD_WAIT.
+- **Límites**: el bot sube hasta 2 GB por archivo; por encima, publica la
+  cuenta usuario (2 GB, o 4 GB si es premium y miembro del chat destino).
 
-## Cómo funciona el motor
+## Despliegue
 
-1. **Descarga**: el archivo se divide en partes de 512 KB; varios workers
-   descargan rangos distintos a la vez, repartidos entre varias conexiones
-   MTProto creadas a partir del mismo session de usuario (`DL_CLIENTS`).
-2. **Anillo de partes**: cada parte descargada se escribe en una ventana
-   circular de `WINDOW_SLOTS` ranuras (~24 MB de RAM como máximo).
-3. **Subida entrelazada**: en cuanto una parte está completa, un worker la
-   sube (`upload.saveBigFilePart`, en cualquier orden) por otra conexión del
-   bot. Telegram exige orden solo para la ruta de archivos pequeños
-   (≤ 10 MB); el motor usa la ruta "grande" para todo tamaño — verificado
-   en pruebas — de modo que hasta los archivos pequeños suben en paralelo.
-4. **Publicación**: al completar todas las partes se envía el mensaje con el
-   handle ya subido (`InputFileBig`), sin transferir datos de nuevo.
+Los secrets del repositorio ya están configurados:
 
-## Despliegue (GitHub Actions)
+| Secret | Descripción |
+|---|---|
+| `API_ID` / `API_HASH` | credenciales de una app en my.telegram.org |
+| `BOT_TOKEN` | el bot que recibe enlaces y publica archivos |
+| `USER_SESSION` | sesión string de la cuenta que descarga — **en formato Telethon o gotd** (auto-detectado) |
 
-Los 4 secrets ya están configurados en el repositorio:
+El workflow `.github/workflows/run.yml`:
 
-- `API_ID`, `API_HASH` — credenciales de una app en my.telegram.org
-- `BOT_TOKEN` — el bot que recibe enlaces y publica archivos
-- `USER_SESSION` — session string de la cuenta que descarga
-  (se genera con `StringSession.save(client.session)` tras iniciar sesión
-  con `TelegramClient(...).start()`)
+1. Compila el bot con Go estable.
+2. Lo ejecuta con un **supervisor** que lo mantiene vivo ~5h45m
+   (reinicia si muere) y termina antes de que el runner se apague.
+3. El schedule `0 */5 * * *` lanza un nuevo run cada 5 horas; con el grupo de
+   concurrencia, el siguiente run se encola y arranca justo al acabar el
+   anterior → **disponibilidad continua**.
 
-Solo hay que **subir estos archivos al repositorio** (push). El workflow
-`.github/workflows/run.yml` se encarga de todo: instala dependencias,
-restaura el artifact del session del bot, ejecuta `python bot.py` durante
-hasta 350 minutos y guarda el session para la siguiente ejecución.
+La sesión del bot se firma de nuevo en cada ejecución (login por token,
+barato); la del usuario viene del secret, así que no hay artifacts que
+restaurar.
 
-Requisitos: el bot debe ser miembro del chat donde se usan los enlaces, y la
-cuenta usuario debe tener acceso al chat de origen del enlace.
+### Convertir la sesión de Telethon a gotd (opcional)
 
-### Ajustes opcionales (repository variables, con defecto afinado)
+`USER_SESSION` acepta el string de Telethon tal cual. Si prefieres el formato
+nativo de gotd:
+
+```bash
+go run ./cmd/gensession "1AZWarzsBu3itub…"   # o por stdin
+# → gotd1:eyJWZXJzaW9uIjoxLCJEYXRhIjp7…}}
+```
+
+Copia la salida `gotd1:…` al secret `USER_SESSION`.
+
+### Ajustes opcionales (repository variables)
 
 | Variable | Defecto | Descripción |
 |---|---|---|
-| `DL_WORKERS` | `8` | streams de descarga simultáneos |
-| `UL_WORKERS` | `8` | streams de subida simultáneos |
-| `DL_CLIENTS` | `4` | conexiones MTProto para descargar |
-| `UL_CLIENTS` | `4` | conexiones MTProto para subir |
+| `DL_THREADS` | `8` | streams de descarga simultáneos |
+| `UL_THREADS` | `8` | partes de subida en vuelo |
+| `UL_POOL` | `8` | conexiones MTProto del pool de subida |
 | `WINDOW_SLOTS` | `48` | partes en memoria (48 × 512 KB ≈ 24 MB) |
-| `MAX_TRANSFERS` | `2` | transferencias simultáneas (cola para el resto) |
-| `PROGRESS_EVERY` | `2.5` | segundos entre actualizaciones de progreso |
-| `ALWAYS_BIG_UPLOAD` | `1` | usar la ruta de subida paralela para todo tamaño |
+| `MAX_TRANSFERS` | `2` | transferencias simultáneas (resto en cola) |
+| `PROGRESS_EVERY` | `2.5` | segundos entre ediciones del progreso |
 
-## Límites
+## Uso
 
-- Bots: archivos de hasta **2 GB** (el motor usa la cuenta usuario para
-  publicar archivos de hasta 4 GB si es premium — la cuenta debe ser
-  miembro del chat destino).
-- GitHub Actions corta la ejecución a los 350 min; el siguiente run
-  programado continúa (los enlaces que estaban en curso se reinician).
+Envía al chat (donde el bot es miembro/admin) un enlace
+`https://t.me/c/<id_chat>/<id_mensaje>` o `https://t.me/<username>/<id>`
+apuntando a un mensaje con archivo. El bot responde con el progreso y al
+final publica el archivo respondiendo al enlace. `/ping` comprueba que está
+vivo.
 
-## Pruebas
+La cuenta usuario debe tener acceso al chat de origen del enlace; el bot debe
+poder escribir en el chat destino.
+
+## Desarrollo
 
 ```bash
-pip install -r requirements.txt pytest
-
-# unitarias (sin red): motor, anillo, velocímetro, reintentos…
-python -m pytest tests/test_unit.py -v
-
-# en vivo (contra un grupo real de prueba): compara el bot original con
-# el motor y verifica cada archivo con SHA-256
-LIVE_API_ID=… LIVE_API_HASH=… LIVE_BOT_TOKEN=… LIVE_GROUP_ID=-100… \
-    python tests/live_test.py --stage small
+go build ./...          # compilar
+go test ./...           # pruebas unitarias (anillo, sesión, render, parser)
+go run ./cmd/gensession # convertir sesiones
 ```
+
+Estructura:
+
+```
+main.go                  — arranque: cliente usuario + bot gotd
+internal/config          — configuración por variables de entorno
+internal/tgsession       — carga sesiones Telethon/gotd, genera gotd strings
+internal/ring            — anillo de reordenación (descarga paralela → subida)
+internal/transfer        — motor: resolver enlace, transferir, publicar
+internal/ui              — renderizado futurista del progreso
+cmd/gensession           — conversor de sesiones
+```
+
+## Notas de seguridad
+
+- La sesión de usuario es tan sensible como iniciar sesión en tu cuenta:
+  no la uses en dos sitios a la vez (Telegram invalida la clave si la ve
+  desde dos IPs simultáneas).
+- `SESSION_DIR` guarda la sesión del bot y el estado de updates; se regenera
+  en cada ejecución y no contiene nada de la cuenta usuario.

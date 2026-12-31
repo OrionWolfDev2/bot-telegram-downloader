@@ -1,7 +1,10 @@
-.session/
+# binario del bot
+/bot
+# estado del bot (sesión + updates)
+/state/
+*.session
+*.session-journal
+# python legado
 __pycache__/
-*.session*
 *.pyc
 .env
-tests/.live_session/
-tests/live_results.jsonl

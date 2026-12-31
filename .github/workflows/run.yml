@@ -2,7 +2,7 @@ name: Run Bot
 
 on:
   schedule:
-    - cron: "0 */5 * * *"
+    - cron: "0 */5 * * *" # auto-run cada 5 horas: el bot está disponible casi todo el tiempo
   workflow_dispatch:
 
 concurrency:
@@ -12,7 +12,7 @@ concurrency:
 jobs:
   run-bot:
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    timeout-minutes: 355
     permissions:
       actions: read
       contents: read
@@ -21,49 +21,44 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - name: Set up Go
+        uses: actions/setup-go@v5
         with:
-          python-version: '3.11'
-          cache: pip
+          go-version: "stable"
+          cache: true
 
-      - name: Install deps
-        run: pip install -r requirements.txt && pip install pytest
+      - name: Build
+        run: go build -trimpath -ldflags="-s -w" -o bot .
 
-      - name: Restore bot session artifact
-        uses: actions/download-artifact@v4
-        continue-on-error: true
-        with:
-          name: bot-session
-          path: .session
-
-      - name: Run bot
+      - name: Run bot (supervised)
         env:
-          API_ID:       ${{ secrets.API_ID }}
-          API_HASH:     ${{ secrets.API_HASH }}
-          BOT_TOKEN:    ${{ secrets.BOT_TOKEN }}
+          API_ID: ${{ secrets.API_ID }}
+          API_HASH: ${{ secrets.API_HASH }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           USER_SESSION: ${{ secrets.USER_SESSION }}
-          SESSION_DIR:  .session
-<<<<<<< HEAD
+          SESSION_DIR: state
           # Ajustes opcionales (repository variables); los valores por
-          # defecto ya vienen afinados tras benchmarks.
-          DL_WORKERS:      ${{ vars.DL_WORKERS || '8' }}
-          UL_WORKERS:      ${{ vars.UL_WORKERS || '8' }}
-          DL_CLIENTS:      ${{ vars.DL_CLIENTS || '4' }}
-          UL_CLIENTS:      ${{ vars.UL_CLIENTS || '4' }}
-          WINDOW_SLOTS:    ${{ vars.WINDOW_SLOTS || '48' }}
-          MAX_TRANSFERS:   ${{ vars.MAX_TRANSFERS || '2' }}
-          PROGRESS_EVERY:  ${{ vars.PROGRESS_EVERY || '2.5' }}
-          ALWAYS_BIG_UPLOAD: ${{ vars.ALWAYS_BIG_UPLOAD || '1' }}
-=======
->>>>>>> 4b980b3cb0adea1701d25e6a25818ba4b581cf54
-        run: python bot.py
-
-      - name: Upload bot session artifact
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: bot-session
-          path: .session
-          retention-days: 7
-          if-no-files-found: ignore
+          # defecto vienen afinados tras benchmarks.
+          DL_THREADS: ${{ vars.DL_THREADS || '8' }}
+          UL_THREADS: ${{ vars.UL_THREADS || '8' }}
+          UL_POOL: ${{ vars.UL_POOL || '8' }}
+          WINDOW_SLOTS: ${{ vars.WINDOW_SLOTS || '48' }}
+          MAX_TRANSFERS: ${{ vars.MAX_TRANSFERS || '2' }}
+          PROGRESS_EVERY: ${{ vars.PROGRESS_EVERY || '2.5' }}
+        run: |
+          # Supervisor: mantiene el bot vivo ~5h45m; el siguiente run
+          # programado (cada 5h) se encola y arranca justo al terminar,
+          # de modo que la disponibilidad es continua.
+          end=$((SECONDS + 345*60))
+          while (( SECONDS < end )); do
+            remain=$((end - SECONDS))
+            echo "[supervisor] arrancando bot (${remain}s restantes)"
+            timeout -s INT "${remain}s" ./bot
+            code=$?
+            if (( code == 0 || code == 124 || code == 130 )); then
+              echo "[supervisor] bot terminó ($code)"
+            else
+              echo "[supervisor] bot falló ($code), reintentando en 10s"
+            fi
+            if (( SECONDS < end )); then sleep 10; fi
+          done
