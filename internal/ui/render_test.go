@@ -43,16 +43,22 @@ func TestBar(t *testing.T) {
 	if Bar(1, 4) != "━━━━" {
 		t.Error("barra llena")
 	}
-	b := Bar(0.5, 4)
-	if len([]rune(b)) != 4 {
-		t.Errorf("longitud=%d", len([]rune(b)))
+	if len([]rune(Bar(0.5, 10))) != 10 {
+		t.Error("longitud")
 	}
 	if Bar(-1, 4) != "░░░░" || Bar(2, 4) != "━━━━" {
 		t.Error("clamps")
 	}
 }
 
-func TestProgressRender(t *testing.T) {
+func TestWelcome(t *testing.T) {
+	w := Welcome()
+	if !strings.Contains(w, "https://t.me/c/") {
+		t.Error("Welcome sin ejemplo de enlace")
+	}
+}
+
+func TestProgressMinimal(t *testing.T) {
 	s := State{
 		FileName: "video.mkv",
 		Size:     1024 * 1024 * 1024,
@@ -63,26 +69,28 @@ func TestProgressRender(t *testing.T) {
 		Elapsed:  30 * time.Second,
 	}
 	out := Progress(s)
-	for _, want := range []string{"TURBO TRANSFER", "video.mkv", "⬇", "⬆", "━", "░", "queda"} {
+	lines := strings.Split(out, "\n")
+	if len(lines) < 3 || len(lines) > 4 {
+		t.Errorf("Progress debe tener 3-4 líneas, tiene %d:\n%s", len(lines), out)
+	}
+	if !strings.Contains(lines[0], "video.mkv") {
+		t.Errorf("primera línea sin nombre: %q", lines[0])
+	}
+	for _, want := range []string{"⬇", "⬆", "━", "░", "⏳"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("Progress sin %q:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, "<b>") || strings.Contains(out, "<code>") {
-		t.Error("el render no debe llevar HTML (MTProto no lo parsea)")
+	// sin adornos: sin cajas, sin HTML, sin emoji decorativos de cabecera
+	for _, banned := range []string{"╭", "╮", "<b>", "<code>", "TURBO", "COMPLETADA"} {
+		if strings.Contains(out, banned) {
+			t.Errorf("Progress no debe contener %q:\n%s", banned, out)
+		}
 	}
 }
 
-func TestDoneRender(t *testing.T) {
-	s := State{
-		FileName: "video.mkv",
-		Size:     1024,
-		DLBytes:  1024,
-		ULBytes:  1024,
-		Elapsed:  2 * time.Second,
-	}
-	out := Done(s)
-	if !strings.Contains(out, "COMPLETADA") {
-		t.Errorf("Done sin marca de éxito:\n%s", out)
+func TestErrorMinimal(t *testing.T) {
+	if Error("algo falló") != "❌ algo falló" {
+		t.Errorf("Error: %q", Error("algo falló"))
 	}
 }

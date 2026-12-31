@@ -1,6 +1,5 @@
-// Package ui renderiza los mensajes de estado del bot con un diseño
-// futurista: barras de progreso ⬇/⬆ con velocidad instantánea, ETA y
-// resumen final.
+// Package ui renderiza los mensajes de estado del bot: minimalistas,
+// una línea por concepto, sin adornos.
 package ui
 
 import (
@@ -18,7 +17,6 @@ type State struct {
 	DLRate   float64 // bytes/s
 	ULRate   float64 // bytes/s
 	Elapsed  time.Duration
-	Queued   int // >0 si está en cola
 }
 
 // HumanBytes formatea n bytes de forma compacta (KB/MB/GB).
@@ -65,81 +63,59 @@ func Bar(frac float64, width int) string {
 }
 
 func pct(frac float64) string {
-	return fmt.Sprintf("%5.1f%%", frac*100)
+	return fmt.Sprintf("%.0f%%", frac*100)
+}
+
+// Welcome es el mensaje de /start.
+func Welcome() string {
+	return "👋 Bot descargador de Telegram.\n\n" +
+		"Envíame un enlace a un mensaje con archivo:\n" +
+		"https://t.me/c/<chat>/<id>\n\n" +
+		"y te devuelvo el archivo aquí mismo ⚡"
 }
 
 // Resolving renderiza el estado inicial.
 func Resolving() string {
-	return "🔎 Resolviendo enlace…"
+	return "🔎 resolviendo…"
 }
 
 // Queued renderiza el estado de cola.
 func Queued(n int) string {
 	if n > 0 {
-		return fmt.Sprintf("⏳ En cola… (%d transferencias activas)", n)
+		return fmt.Sprintf("⏳ en cola (%d activas)…", n)
 	}
-	return "⏳ En cola…"
+	return "⏳ en cola…"
 }
 
-// Uploading renderiza el estado de publicación.
-func Uploading() string { return "📤 Publicando…" }
-
-// Progress renderiza el mensaje de progreso futurista.
+// Progress renderiza el mensaje de progreso minimalista.
 func Progress(s State) string {
 	var b strings.Builder
-	b.WriteString("╭┈┈┈ ⚡ TURBO TRANSFER ⚡ ┈┈┈╮\n\n")
-	b.WriteString(fmt.Sprintf("📦 %s\n", s.FileName))
-	b.WriteString(fmt.Sprintf("📏 %s\n\n", HumanBytes(float64(s.Size))))
+	b.WriteString(fmt.Sprintf("%s · %s\n", s.FileName, HumanBytes(float64(s.Size))))
 
 	dlFrac, ulFrac := 0.0, 0.0
 	if s.Size > 0 {
 		dlFrac = float64(s.DLBytes) / float64(s.Size)
 		ulFrac = float64(s.ULBytes) / float64(s.Size)
 	}
-
-	b.WriteString(fmt.Sprintf("⬇ %s %s\n", Bar(dlFrac, 16), pct(dlFrac)))
-	b.WriteString(fmt.Sprintf("  ⏱ %s · %s\n\n", HumanRate(s.DLRate), HumanBytes(float64(s.DLBytes))))
-
-	b.WriteString(fmt.Sprintf("⬆ %s %s\n", Bar(ulFrac, 16), pct(ulFrac)))
-	b.WriteString(fmt.Sprintf("  ⏱ %s · %s\n\n", HumanRate(s.ULRate), HumanBytes(float64(s.ULBytes))))
+	b.WriteString(fmt.Sprintf("⬇ %s %s · %s\n",
+		Bar(dlFrac, 10), pct(dlFrac), HumanRate(s.DLRate)))
+	b.WriteString(fmt.Sprintf("⬆ %s %s · %s",
+		Bar(ulFrac, 10), pct(ulFrac), HumanRate(s.ULRate)))
 
 	// ETA: descarga+subida restantes contra el ritmo combinado.
-	var eta time.Duration
 	rate := s.DLRate + s.ULRate
 	if rate > 1 {
 		remaining := 2*s.Size - s.DLBytes - s.ULBytes
 		if remaining < 0 {
 			remaining = 0
 		}
-		eta = time.Duration(float64(remaining) / rate * float64(time.Second))
-	} else {
-		eta = -1
+		eta := time.Duration(float64(remaining) / rate * float64(time.Second))
+		b.WriteString(fmt.Sprintf("\n⏳ %s", HumanDur(eta)))
 	}
-	line := fmt.Sprintf("🕒 %s", HumanDur(s.Elapsed))
-	if eta >= 0 {
-		line += fmt.Sprintf(" · ⏳ queda %s", HumanDur(eta))
-	}
-	b.WriteString(line)
-	return b.String()
-}
-
-// Done renderiza el mensaje de finalización.
-func Done(s State) string {
-	var b strings.Builder
-	b.WriteString("╭┈┈ ✅ TRANSFERENCIA COMPLETADA ┈┈╮\n\n")
-	b.WriteString(fmt.Sprintf("📦 %s · %s\n\n", s.FileName, HumanBytes(float64(s.Size))))
-
-	avgDL, avgUL := 0.0, 0.0
-	if s.Elapsed > 0 {
-		avgDL = float64(s.DLBytes) / s.Elapsed.Seconds()
-		avgUL = float64(s.ULBytes) / s.Elapsed.Seconds()
-	}
-	b.WriteString(fmt.Sprintf("⬇ %s · ⬆ %s\n", HumanRate(avgDL), HumanRate(avgUL)))
-	b.WriteString(fmt.Sprintf("🕒 %s · ⚡ motor gotd\n", HumanDur(s.Elapsed)))
 	return b.String()
 }
 
 // Error renderiza un error.
 func Error(msg string) string {
-	return "❌ Error\n" + msg
+	return "❌ " + msg
 }

@@ -36,6 +36,7 @@ const (
 	botUploadLimit  = int64(1950 << 20) // bots: ~2 GB (margen de seguridad)
 	userUploadLimit = int64(2 << 30)    // usuarios: 2 GB
 	premiumLimit    = int64(4 << 30)    // premium: 4 GB
+	bigUploadLimit  = int64(10 << 20)   // umbral subida pequeña/grande de Telegram
 )
 
 var linkRe = regexp.MustCompile(`https?://t\.me/(?:c/)?([^/\s]+)/(\d+)`)
@@ -273,8 +274,12 @@ func (e *Engine) OnNewMessage(ctx context.Context, ent tg.Entities, msg tg.Messa
 	}
 	text := m.Message
 
+	if text == "/start" || text == "/help" {
+		_, _ = e.sendText(ctx, peer, m.ID, ui.Welcome())
+		return nil
+	}
 	if strings.HasPrefix(text, "/ping") {
-		_, _ = e.sendText(ctx, peer, m.ID, "🏓 pong · gotd turbo ⚡")
+		_, _ = e.sendText(ctx, peer, m.ID, "🏓 pong")
 		return nil
 	}
 
@@ -377,6 +382,9 @@ type source struct {
 	mime     string
 	attrs    []tg.DocumentAttributeClass
 	caption  string
+
+	isPhoto    bool // foto: se re-publica como foto, no como documento
+	mediaAttrs bool // tiene atributos de vídeo/audio: se envía como tal
 }
 
 // resolveSource resuelve el enlace a un mensaje con archivo descargable.
@@ -440,23 +448,29 @@ func (e *Engine) resolveSource(ctx context.Context, l *Link) (*source, error) {
 			return nil, errors.New("el documento del mensaje está vacío")
 		}
 		attrs := make([]tg.DocumentAttributeClass, 0, len(doc.Attributes)+1)
+		mediaAttrs := false
 		for _, a := range doc.Attributes {
 			if _, isName := a.(*tg.DocumentAttributeFilename); isName {
 				continue
+			}
+			switch a.(type) {
+			case *tg.DocumentAttributeVideo, *tg.DocumentAttributeAudio:
+				mediaAttrs = true // se re-envía como vídeo/audio, no como archivo
 			}
 			attrs = append(attrs, a)
 		}
 		name := fileName(doc.Attributes, fmt.Sprintf("file_%d", l.MsgID))
 		attrs = append(attrs, &tg.DocumentAttributeFilename{FileName: name})
 		return &source{
-			peer:     peer,
-			msgID:    l.MsgID,
-			location: doc.AsInputDocumentFileLocation(""),
-			size:     doc.Size,
-			name:     name,
-			mime:     doc.MimeType,
-			attrs:    attrs,
-			caption:  truncate(m.Message),
+			peer:       peer,
+			msgID:      l.MsgID,
+			location:   doc.AsInputDocumentFileLocation(""),
+			size:       doc.Size,
+			name:       name,
+			mime:       doc.MimeType,
+			attrs:      attrs,
+			caption:    truncate(m.Message),
+			mediaAttrs: mediaAttrs,
 		}, nil
 
 	case *tg.MessageMediaPhoto:
@@ -478,6 +492,7 @@ func (e *Engine) resolveSource(ctx context.Context, l *Link) (*source, error) {
 			mime:     "image/jpeg",
 			attrs:    []tg.DocumentAttributeClass{&tg.DocumentAttributeFilename{FileName: name}},
 			caption:  truncate(m.Message),
+			isPhoto:  true,
 		}, nil
 
 	case *tg.MessageMediaWebPage:
@@ -641,14 +656,27 @@ func (e *Engine) transfer(ctx context.Context, target tg.InputPeerClass, trigger
 	})
 
 	// Subida entrelazada: lee del anillo en orden, N partes en vuelo.
+	// Fotos: subida "pequeña" (InputFile + md5, secuencial) porque
+	// InputMediaUploadedPhoto no acepta InputFileBig. Documentos: ruta
+	// "grande" (partes en cualquier orden, paralela).
 	g.Go(func() error {
 		defer func() {
 			if rec := recover(); rec != nil {
 				r.Fail(fmt.Errorf("panic en subida: %v", rec))
 			}
 		}()
-		up := uploader.NewUploader(tg.NewClient(upPool)).WithThreads(e.cfg.ULThreads)
-		h, err := up.Upload(gctx, uploader.NewUpload(src.name, r, -1))
+		up := uploader.NewUploader(tg.NewClient(upPool))
+		var (
+			h   tg.InputFileClass
+			err error
+		)
+		if src.isPhoto && src.size <= bigUploadLimit {
+			up = up.WithThreads(1) // orden estricto para archivos pequeños
+			h, err = up.Upload(gctx, uploader.NewUpload(src.name, r, src.size))
+		} else {
+			up = up.WithThreads(e.cfg.ULThreads)
+			h, err = up.Upload(gctx, uploader.NewUpload(src.name, r, -1))
+		}
 		if err != nil {
 			return errors.Wrap(err, "subida")
 		}
@@ -666,14 +694,12 @@ func (e *Engine) transfer(ctx context.Context, target tg.InputPeerClass, trigger
 	err := g.Wait()
 	<-progressDone
 
-	st := e.state(src, r, start)
 	if err != nil {
 		status.edit(ctx, ui.Error(err.Error()))
 		return
 	}
 
 	// Publicación del archivo (la subida ya está hecha: handle sin datos).
-	status.edit(ctx, ui.Uploading())
 	if _, err := senderAPI.MessagesSendMedia(ctx, &tg.MessagesSendMediaRequest{
 		Peer:     sendPeer,
 		ReplyTo:  &tg.InputReplyToMessage{ReplyToMsgID: triggerID},
@@ -685,40 +711,27 @@ func (e *Engine) transfer(ctx context.Context, target tg.InputPeerClass, trigger
 		return
 	}
 
-	status.edit(ctx, ui.Done(st))
-	// Borra el mensaje de progreso tras un rato.
-	time.AfterFunc(10*time.Second, func() {
-		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer cancel()
-		status.delete(c)
-	})
+	// Solo el archivo: el mensaje de progreso se elimina al publicar.
+	status.delete(ctx)
 }
 
+// mediaFromHandle construye el InputMedia para publicar:
+//   - fotos → foto (InputMediaUploadedPhoto)
+//   - vídeo/audio → documento SIN force_file conservando sus atributos
+//     (se muestra y reproduce como vídeo/audio)
+//   - resto → archivo (force_file)
 func mediaFromHandle(handle tg.InputFileClass, src *source) tg.InputMediaClass {
-	doc := &tg.InputMediaUploadedDocument{
+	if src.isPhoto {
+		if f, ok := handle.(*tg.InputFile); ok {
+			return &tg.InputMediaUploadedPhoto{File: f}
+		}
+		// foto demasiado grande para la ruta pequeña → cae a documento
+	}
+	return &tg.InputMediaUploadedDocument{
 		File:       handle,
 		MimeType:   src.mime,
 		Attributes: src.attrs,
-		ForceFile:  true,
-	}
-	return doc
-}
-
-func (e *Engine) state(src *source, r *ring.Ring, start time.Time) ui.State {
-	dl, ul := r.Stats()
-	var dlRate, ulRate float64
-	if el := time.Since(start).Seconds(); el > 0 {
-		dlRate = float64(dl) / el
-		ulRate = float64(ul) / el
-	}
-	return ui.State{
-		FileName: src.name,
-		Size:     src.size,
-		DLBytes:  dl,
-		ULBytes:  ul,
-		DLRate:   dlRate,
-		ULRate:   ulRate,
-		Elapsed:  time.Since(start),
+		ForceFile:  !src.mediaAttrs,
 	}
 }
 
