@@ -44,6 +44,7 @@ jobs:
           BOT_TOKEN:    ${{ secrets.BOT_TOKEN }}
           USER_SESSION: ${{ secrets.USER_SESSION }}
           SESSION_DIR:  .session
+<<<<<<< HEAD
           # Ajustes opcionales (repository variables); los valores por
           # defecto ya vienen afinados tras benchmarks.
           DL_WORKERS:      ${{ vars.DL_WORKERS || '8' }}
@@ -54,6 +55,8 @@ jobs:
           MAX_TRANSFERS:   ${{ vars.MAX_TRANSFERS || '2' }}
           PROGRESS_EVERY:  ${{ vars.PROGRESS_EVERY || '2.5' }}
           ALWAYS_BIG_UPLOAD: ${{ vars.ALWAYS_BIG_UPLOAD || '1' }}
+=======
+>>>>>>> 4b980b3cb0adea1701d25e6a25818ba4b581cf54
         run: python bot.py
 
       - name: Upload bot session artifact
