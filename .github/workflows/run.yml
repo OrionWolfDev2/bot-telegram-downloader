@@ -1,0 +1,66 @@
+name: Run Bot
+
+on:
+  schedule:
+    - cron: "0 */5 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: bot-runner
+  cancel-in-progress: false
+
+jobs:
+  run-bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      actions: read
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install deps
+        run: pip install -r requirements.txt
+
+      - name: Restore bot session artifact
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: bot-session
+          path: .session
+
+      - name: Run bot
+        env:
+          API_ID:       ${{ secrets.API_ID }}
+          API_HASH:     ${{ secrets.API_HASH }}
+          BOT_TOKEN:    ${{ secrets.BOT_TOKEN }}
+          USER_SESSION: ${{ secrets.USER_SESSION }}
+          SESSION_DIR:  .session
+          # Ajustes opcionales (repository variables); los valores por
+          # defecto ya vienen afinados tras benchmarks.
+          DL_WORKERS:      ${{ vars.DL_WORKERS || '8' }}
+          UL_WORKERS:      ${{ vars.UL_WORKERS || '8' }}
+          DL_CLIENTS:      ${{ vars.DL_CLIENTS || '4' }}
+          UL_CLIENTS:      ${{ vars.UL_CLIENTS || '4' }}
+          WINDOW_SLOTS:    ${{ vars.WINDOW_SLOTS || '48' }}
+          MAX_TRANSFERS:   ${{ vars.MAX_TRANSFERS || '2' }}
+          PROGRESS_EVERY:  ${{ vars.PROGRESS_EVERY || '2.5' }}
+          ALWAYS_BIG_UPLOAD: ${{ vars.ALWAYS_BIG_UPLOAD || '1' }}
+        run: python bot.py
+
+      - name: Upload bot session artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bot-session
+          path: .session
+          retention-days: 7
+          if-no-files-found: ignore
