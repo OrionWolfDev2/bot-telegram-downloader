@@ -1,0 +1,56 @@
+name: Run Bot
+
+on:
+  schedule:
+    - cron: "0 */5 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: bot-runner
+  cancel-in-progress: false
+
+jobs:
+  run-bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      actions: read
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install deps
+        run: pip install -r requirements.txt
+
+      - name: Restore bot session artifact
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: bot-session
+          path: .session
+
+      - name: Run bot
+        env:
+          API_ID:       ${{ secrets.API_ID }}
+          API_HASH:     ${{ secrets.API_HASH }}
+          BOT_TOKEN:    ${{ secrets.BOT_TOKEN }}
+          USER_SESSION: ${{ secrets.USER_SESSION }}
+          SESSION_DIR:  .session
+        run: python bot.py
+
+      - name: Upload bot session artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bot-session
+          path: .session
+          retention-days: 7
+          if-no-files-found: ignore
