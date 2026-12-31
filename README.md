@@ -3,7 +3,9 @@
 Bot de Telegram escrito en **Go con [gotd/td](https://github.com/gotd/td)** que,
 al recibir un enlace `https://t.me/<chat>/<id_mensaje>`, descarga el archivo de
 ese mensaje y lo publica en el chat donde se envió el enlace, con **progreso
-futurista en tiempo real** (barras ⬇/⬆, velocidad, ETA).
+minimalista en tiempo real** (barras ⬇/⬆, velocidad, ETA). Al terminar
+ queda **solo el archivo** respondiendo al enlace: el mensaje de progreso
+se elimina y no hay mensaje de resumen.
 
 ## Motor de transferencia
 
@@ -72,9 +74,15 @@ Copia la salida `gotd1:…` al secret `USER_SESSION`.
 
 Envía al chat (donde el bot es miembro/admin) un enlace
 `https://t.me/c/<id_chat>/<id_mensaje>` o `https://t.me/<username>/<id>`
-apuntando a un mensaje con archivo. El bot responde con el progreso y al
-final publica el archivo respondiendo al enlace. `/ping` comprueba que está
-vivo.
+apuntando a un mensaje con archivo. El bot muestra un progreso minimalista
+y al final responde al enlace **solo con el archivo** (el mensaje de
+progreso se elimina; no hay mensaje extra de resumen).
+
+- `/start` · `/help` — bienvenida y instrucciones
+- `/ping` — comprobar que está vivo
+- Los **vídeos** se re-publican como vídeo (conservando dimensiones,
+  duración y reproducción en streaming) y las **fotos** como fotos; el
+  resto de archivos, como documentos.
 
 La cuenta usuario debe tener acceso al chat de origen del enlace; el bot debe
 poder escribir en el chat destino.
@@ -95,7 +103,7 @@ internal/config          — configuración por variables de entorno
 internal/tgsession       — carga sesiones Telethon/gotd, genera gotd strings
 internal/ring            — anillo de reordenación (descarga paralela → subida)
 internal/transfer        — motor: resolver enlace, transferir, publicar
-internal/ui              — renderizado futurista del progreso
+internal/ui              — renderizado minimalista del progreso
 cmd/gensession           — conversor de sesiones
 ```
 
