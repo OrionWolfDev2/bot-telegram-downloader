@@ -28,8 +28,7 @@ jobs:
           cache: pip
 
       - name: Install deps
-        run: pip install -r requirements.txt
-    pip install pytest
+        run: pip install -r requirements.txt && pip install pytest
 
       - name: Restore bot session artifact
         uses: actions/download-artifact@v4
